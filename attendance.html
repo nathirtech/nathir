@@ -1254,7 +1254,7 @@ function saveSettings(){
 
 // ---------- الإرسال التلقائي عبر واتساب (خادم rabit-wa) ----------
 // عند بداية كل حصة تحضير يرسل الخادم لمعلم كل فصل لم يُحضَّر رسالة واتساب برابطه، دفعة واحدة، دون فتح واتساب
-var WA_API='';
+var WA_API='https://rabit-wa.meaz2011.workers.dev';
 var WA_ST={sent:['✓ أُرسل','ok'],delivered:['✓✓ وصلت','ok'],read:['✓✓ قُرئت','ok'],failed:['⚠️ تعذّر الإرسال','no'],no_phone:['⚠️ بلا رقم جوال','warn'],no_link:['⚠️ بلا رابط','warn'],done:['',''] };
 function waLogP(p){return (A.waLog&&A.waLog['p'+p])||null;}
 function waLine(p,P,n){
