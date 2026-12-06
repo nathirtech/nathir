@@ -1,0 +1,227 @@
+// خادم الإرسال التلقائي لسجل الغياب والتأخر (Cloudflare Worker)
+// - كل دقيقة صباح أيام الدراسة: عند بداية كل حصة تحضير يرسل لمعلم كل فصل لم يُحضَّر رسالة واتساب
+//   (قالب رسمي من Meta) فيها اسم الفصل والحصة وزر يفتح رابطه الدائم — دفعة واحدة لكل المعلمين.
+// - يقرأ نفس بيانات التطبيق من Firebase: أوقات الحصص، حصص التحضير، الجدول، المعلمين، روابطهم، والتحضير.
+// - يسجّل ما أرسله في att_wa_log ليعرضه التطبيق، ويستقبل حالة التسليم من Meta (webhook).
+//
+// الأسرار (wrangler secret put): WA_TOKEN, WA_PHONE_ID, WA_VERIFY
+// المتغيرات (wrangler.toml): FB_URL, APP_URL, WA_TEMPLATE, WA_LANG
+
+const TZ_OFFSET_MIN = 180; // توقيت الرياض UTC+3 دون توقيت صيفي
+const CATCHUP_MIN = 20;    // إن فات موعد الإرسال (توقف مؤقت) يُرسل خلال هذه الدقائق فقط
+const MAX_PER_RUN = 80;    // حد أعلى للرسائل في الحصة الواحدة لكل مدرسة (حماية من الإرسال الخاطئ)
+const PNAMES = ['الأولى','الثانية','الثالثة','الرابعة','الخامسة','السادسة','السابعة','الثامنة'];
+
+// ---------- أدوات ----------
+const toArr = v => !v ? [] : Array.isArray(v) ? v : Object.values(v);
+const pad2 = n => String(n).padStart(2, '0');
+const toMin = t => { if (!t) return -1; const p = String(t).split(':'); return (+p[0]) * 60 + (+p[1] || 0); };
+const pLabel = p => 'الحصة ' + (PNAMES[p - 1] || p);
+const clsName = c => !c ? '' : c.grade + (c.section ? ' / ' + c.section : '');
+export function normPhone(p) {
+  p = String(p || '').replace(/\D/g, '');
+  if (!p) return '';
+  if (p.indexOf('00') === 0) p = p.slice(2);
+  if (p.indexOf('05') === 0 && p.length === 10) return '966' + p.slice(1);
+  if (p.indexOf('5') === 0 && p.length === 9) return '966' + p;
+  return p;
+}
+// الوقت المحلي في الرياض: التاريخ، يوم الأسبوع (الأحد=0)، والدقيقة من بداية اليوم
+export function riyadhNow(date = new Date()) {
+  const d = new Date(date.getTime() + TZ_OFFSET_MIN * 60000);
+  return {
+    key: d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate()),
+    dow: d.getUTCDay(),
+    min: d.getUTCHours() * 60 + d.getUTCMinutes(),
+  };
+}
+// نفس إعدادات التطبيق (normSettings في attendance.html)
+const DEF_PERIODS = [{s:'07:00',e:'07:45'},{s:'07:45',e:'08:30'},{s:'08:30',e:'09:15'},{s:'09:35',e:'10:20'},{s:'10:20',e:'11:05'},{s:'11:05',e:'11:50'},{s:'12:10',e:'12:55'}];
+export function normSettings(s) {
+  s = s || {};
+  const periods = toArr(s.periods);
+  const att = toArr(s.att).map(Number).filter(n => n > 0);
+  return { periods: periods.length ? periods : DEF_PERIODS, att: (att.length ? att : [1, 4]).sort((a, b) => a - b) };
+}
+
+// ---------- Firebase (REST) ----------
+function fb(env) {
+  const base = env.FB_URL.replace(/\/$/, '');
+  const url = p => base + '/' + p.split('/').map(encodeURIComponent).join('/') + '.json';
+  return {
+    get: p => fetch(url(p)).then(r => { if (!r.ok) throw new Error('FB get ' + p + ' ' + r.status); return r.json(); }),
+    put: (p, v) => fetch(url(p), { method: 'PUT', body: JSON.stringify(v) }).then(r => { if (!r.ok) throw new Error('FB put ' + p + ' ' + r.status); }),
+    patch: (p, v) => fetch(url(p), { method: 'PATCH', body: JSON.stringify(v) }).then(r => { if (!r.ok) throw new Error('FB patch ' + p + ' ' + r.status); }),
+    // حجز الحصة قبل الإرسال حتى لا تُرسل مرتين إن تداخل تشغيلان (كتابة مشروطة بـ ETag)
+    claim: async (p, v) => {
+      const r = await fetch(url(p), { headers: { 'X-Firebase-ETag': 'true' } });
+      const cur = await r.json();
+      if (cur !== null) return false;
+      const w = await fetch(url(p), { method: 'PUT', headers: { 'if-match': r.headers.get('ETag') }, body: JSON.stringify(v) });
+      return w.ok;
+    },
+  };
+}
+
+// ---------- تقويم الأسابيع الدراسية: يُقرأ من التطبيق نفسه (مصدر واحد) ----------
+export function parseWeeks(html) {
+  const m = html.match(/var WEEKS=(\[[\s\S]*?\]\]);/);
+  if (!m) return null;
+  try { return JSON.parse(m[1].replace(/'/g, '"')); } catch (e) { return null; }
+}
+export function isSchoolDay(weeks, key) {
+  const t = Date.parse(key + 'T00:00:00Z');
+  return weeks.some(w => { const s = Date.parse(w[1] + 'T00:00:00Z'); const d = (t - s) / 864e5; return d >= 0 && d <= 4; });
+}
+async function loadWeeks(env) {
+  const html = await fetch(env.APP_URL.replace(/\/$/, '') + '/attendance.html', { cf: { cacheTtl: 3600 } }).then(r => r.text());
+  return parseWeeks(html);
+}
+
+// ---------- واتساب (Cloud API) ----------
+async function sendTemplate(env, to, params, linkSuffix) {
+  const body = {
+    messaging_product: 'whatsapp', to, type: 'template',
+    template: {
+      name: env.WA_TEMPLATE, language: { code: env.WA_LANG || 'ar' },
+      components: [
+        { type: 'body', parameters: params.map(t => ({ type: 'text', text: String(t) })) },
+        { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: linkSuffix }] },
+      ],
+    },
+  };
+  const r = await fetch('https://graph.facebook.com/v21.0/' + env.WA_PHONE_ID + '/messages', {
+    method: 'POST', headers: { 'Authorization': 'Bearer ' + env.WA_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) return { ok: false, err: (j.error && (j.error.error_user_msg || j.error.message)) || ('HTTP ' + r.status) };
+  return { ok: true, id: j.messages && j.messages[0] && j.messages[0].id };
+}
+
+// ---------- قائمة من يُرسل لهم في حصة معينة ----------
+export function buildBatch({ teachers, sched, classes, keys, records, school, schoolName, dow, p }) {
+  const out = [], skipped = [];
+  for (const t of toArr(teachers).filter(Boolean)) {
+    const tid = String(t.id);
+    const cid = sched && sched[tid] && sched[tid]['d' + dow] && sched[tid]['d' + dow]['p' + p];
+    if (!cid) continue;
+    if (records && records[cid]) { skipped.push({ tid, cid, why: 'done' }); continue; }
+    const phone = normPhone(t.phone);
+    if (!phone || phone.length < 11) { skipped.push({ tid, cid, why: 'no_phone' }); continue; }
+    const k = keys && keys[tid];
+    if (!k || !k.key) { skipped.push({ tid, cid, why: 'no_link' }); continue; }
+    out.push({ tid, cid, phone, name: t.name, cls: clsName(classes && classes[cid]) || 'الفصل',
+      suffix: [school, tid, k.key].map(encodeURIComponent).join('.'), schoolName });
+  }
+  return { out, skipped };
+}
+
+// ---------- التشغيل المجدول ----------
+export async function runSchedule(env, now = new Date(), log = console.log) {
+  const R = riyadhNow(now);
+  if (R.dow > 4) return { skipped: 'weekend' };
+  const db = fb(env);
+  const cfg = await db.get('att_wa');
+  const schools = Object.keys(cfg || {}).filter(c => cfg[c] && cfg[c].on);
+  if (!schools.length) return { skipped: 'none_enabled' };
+  // ما الحصص المستحقة الآن؟ (قبل تحميل التقويم والجداول لتوفير القراءات)
+  const due = [];
+  for (const school of schools) {
+    const S = normSettings(await db.get('att_settings/' + school));
+    const offset = Math.max(0, Math.min(30, +cfg[school].offset || 0));
+    for (const p of S.att) {
+      const P = S.periods[p - 1]; if (!P) continue;
+      const at = toMin(P.s) + offset;
+      if (R.min >= at && R.min <= at + CATCHUP_MIN) due.push({ school, p, at });
+    }
+  }
+  if (!due.length) return { skipped: 'nothing_due' };
+  const weeks = await loadWeeks(env);
+  if (!weeks) { log('calendar parse failed — not sending'); return { error: 'calendar' }; }
+  if (!isSchoolDay(weeks, R.key)) return { skipped: 'holiday' };
+  const results = [];
+  for (const d of due) results.push(await sendPeriod(env, d.school, d.p, R, 'auto', log));
+  return { results };
+}
+
+// إرسال حصة واحدة لمدرسة واحدة (مجدول أو يدوي)
+export async function sendPeriod(env, school, p, R, by, log = console.log) {
+  const db = fb(env);
+  const logPath = 'att_wa_log/' + school + '/' + R.key + '/p' + p;
+  const claimed = await db.claim(logPath + '/claim', { at: Date.now(), by });
+  if (!claimed) return { school, p, skipped: 'already_sent' };
+  const [teachers, sched, classes, keys, records, schools] = await Promise.all([
+    db.get('pt_' + school + '/teachers'), db.get('att_schedule/' + school), db.get('att_classes/' + school),
+    db.get('att_tkeys/' + school), db.get('att_records/' + school + '/' + R.key + '/p' + p), db.get('pt_schools'),
+  ]);
+  const sc = toArr(schools).find(s => s && s.code === school);
+  const schoolName = (sc && sc.name) || '';
+  const { out, skipped } = buildBatch({ teachers, sched, classes, keys, records, school, schoolName, dow: R.dow, p });
+  const sent = {};
+  skipped.forEach(s => { sent[s.tid] = { cid: s.cid, status: s.why }; });
+  for (const m of out.slice(0, MAX_PER_RUN)) {
+    const r = await sendTemplate(env, m.phone, [m.name, m.cls, pLabel(p), m.schoolName], m.suffix);
+    sent[m.tid] = r.ok ? { cid: m.cid, status: 'sent', id: r.id || '', at: Date.now() } : { cid: m.cid, status: 'failed', err: r.err, at: Date.now() };
+    if (r.ok && r.id) await db.put('att_wa_msg/' + r.id.replace(/[.#$\[\]\/]/g, '_'), { path: logPath + '/sent/' + m.tid }).catch(() => {});
+  }
+  const n = Object.values(sent).filter(s => s.status === 'sent').length;
+  await db.patch(logPath, { sent, n, done: Date.now() });
+  log(school + ' p' + p + ' ' + R.key + ': sent ' + n + ', skipped ' + skipped.length);
+  return { school, p, n, skipped: skipped.length };
+}
+
+// ---------- طلبات التطبيق و Meta ----------
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' };
+const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, CORS) });
+
+// التحقق من أن الطلب من مدير/وكيل مفعّل لهذه المدرسة (رمز الدعوة)
+async function authInvite(env, token, school) {
+  if (!token || !/^[a-z0-9]{8,40}$/i.test(token)) return null;
+  const inv = await fb(env).get('att_invites/' + token);
+  if (!inv || inv.active === false) return null;
+  const list = toArr(inv.schools).concat(inv.schoolCode ? [inv.schoolCode] : []);
+  return list.indexOf(school) >= 0 ? inv : null;
+}
+
+export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runSchedule(env, new Date(event.scheduledTime)).catch(e => console.log('run error', e.message)));
+  },
+  async fetch(req, env) {
+    const u = new URL(req.url);
+    if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+    // Meta webhook: التحقق ثم حالات التسليم (sent / delivered / read / failed)
+    if (u.pathname === '/webhook') {
+      if (req.method === 'GET') {
+        return u.searchParams.get('hub.verify_token') === env.WA_VERIFY ? new Response(u.searchParams.get('hub.challenge')) : new Response('forbidden', { status: 403 });
+      }
+      const body = await req.json().catch(() => ({}));
+      const db = fb(env);
+      for (const e of toArr(body.entry)) for (const c of toArr(e.changes)) for (const s of toArr(c.value && c.value.statuses)) {
+        const ref = await db.get('att_wa_msg/' + String(s.id).replace(/[.#$\[\]\/]/g, '_')).catch(() => null);
+        if (ref && ref.path) await db.patch(ref.path, { status: s.status, ...(s.errors ? { err: (s.errors[0].error_data && s.errors[0].error_data.details) || s.errors[0].title } : {}) }).catch(() => {});
+      }
+      return new Response('ok');
+    }
+    if (u.pathname === '/status') return json({ ok: true, configured: !!(env.WA_TOKEN && env.WA_PHONE_ID && env.WA_TEMPLATE), now: riyadhNow() });
+    if (req.method !== 'POST') return json({ error: 'not found' }, 404);
+    const b = await req.json().catch(() => ({}));
+    const inv = await authInvite(env, b.token, b.school);
+    if (!inv) return json({ error: 'unauthorized' }, 401);
+    // رسالة تجريبية إلى جوال المدير/الوكيل نفسه
+    if (u.pathname === '/test') {
+      const to = normPhone(b.phone || inv.phone);
+      if (!to) return json({ error: 'no_phone' }, 400);
+      const sc = toArr(await fb(env).get('pt_schools')).find(s => s && s.code === b.school);
+      const r = await sendTemplate(env, to, [inv.name || 'المدير', 'الفصل التجريبي', pLabel(1), (sc && sc.name) || ''], 'test');
+      return json(r, r.ok ? 200 : 502);
+    }
+    // إرسال حصة الآن (يدوي) — نفس منطق الجدولة
+    if (u.pathname === '/send') {
+      const R = riyadhNow();
+      if (R.dow > 4) return json({ error: 'weekend' }, 400);
+      return json(await sendPeriod(env, b.school, +b.p, R, 'manual:' + (inv.name || '')));
+    }
+    return json({ error: 'not found' }, 404);
+  },
+};
