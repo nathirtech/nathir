@@ -750,6 +750,7 @@ function startAdmin(token){
 // الشاشة الترحيبية: يكتب المدير الرمز الوزاري للمدرسة التي يريد فتحها
 function showPicker(){
   if(A.recRef){A.recRef.off();A.recRef=null;}
+  if(A.waRef){A.waRef.off();A.waRef=null;}
   closeModal();
   $('pkName').textContent='مرحباً، '+(A.inv.name||'');
   $('pkList').innerHTML='المدارس المرتبطة بحسابك: '+A.mySchools.map(function(s){return '<b>'+esc(s.name)+'</b>';}).join(' • ');
@@ -777,12 +778,12 @@ function openSchool(code){
 }
 function loadAdminData(){
   var c=A.code;
-  return Promise.all([rd('pt_'+c+'/teachers'),rd('att_classes/'+c),rd('att_settings/'+c),rd('att_schedule/'+c),rd('att_tkeys/'+c)]).then(function(r){
+  return Promise.all([rd('pt_'+c+'/teachers'),rd('att_classes/'+c),rd('att_settings/'+c),rd('att_schedule/'+c),rd('att_tkeys/'+c),rd('att_wa/'+c).catch(function(){return null;})]).then(function(r){
     A.teachers=toArr(r[0]);
     var fixed=false;
     A.teachers.forEach(function(t,i){if(!t.id){t.id=Date.now()+i;fixed=true;}});
     if(fixed) saveTeachers();
-    A.classes=r[1]||{};A.S=normSettings(r[2]);A.sched=r[3]||{};A.keys=r[4]||{};
+    A.classes=r[1]||{};A.S=normSettings(r[2]);A.sched=r[3]||{};A.keys=r[4]||{};A.wa=r[5]||{};
     if(!A.schedTid&&A.teachers[0]) A.schedTid=String(A.teachers[0].id);
     var d=schoolDay();A.schedDay=d<0?0:d;
   });
@@ -801,6 +802,12 @@ function watchDay(){
   A.recRef=DB.ref('att_records/'+A.code+'/'+A.day);
   A.recRef.on('value',function(s){
     A.rec=s.val()||{};renderToday();
+    if(SEND.open) renderSendBody();
+  });
+  if(A.waRef) A.waRef.off();
+  A.waRef=DB.ref('att_wa_log/'+A.code+'/'+A.day);
+  A.waRef.on('value',function(s){
+    A.waLog=s.val()||{};renderToday();
     if(SEND.open) renderSendBody();
   });
 }
@@ -835,7 +842,7 @@ function renderToday(){
     return '<div class="card tcard" onclick="openSend('+p+')">'+
       '<div class="t"><span>'+pLabel(p)+' <span style="font-weight:400">'+(P.s||'')+'–'+(P.e||'')+'</span></span>'+(cur===p?'<span class="live">● الآن</span>':'')+'</div>'+
       '<div class="n">'+done+' <small>/ '+exp.length+' فصول تم تحضيرها</small></div>'+
-      '<div class="bar"><i style="width:'+pct+'%"></i></div></div>';
+      '<div class="bar"><i style="width:'+pct+'%"></i></div>'+waLine(p,P,exp.length)+'</div>';
   }).join('');
 }
 
@@ -1209,6 +1216,7 @@ function openSettings(){
     '<label class="f">أوقات الحصص</label><div id="fPeriods"></div>'+
     '<label class="f" style="margin-top:12px">حصص التحضير</label><div id="fAtt" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px"></div>'+
     '<div class="muted">يُفتح التحضير للمعلم قبل بداية الحصة بـ5 دقائق ويبقى حتى 10 دقائق بعد نهايتها.</div>'+
+    waSettingsHtml()+
     '<hr style="border:none;border-top:1px solid #eef1f6;margin:16px 0">'+
     '<button class="btn btn-r btn-sm" onclick="if(confirm(\'تسجيل الخروج من هذا الجهاز؟ ستحتاج رمز التفعيل للدخول مجدداً.\')){closeModal();resetSession();}">تسجيل الخروج من هذا الجهاز</button>',
     '<button class="btn" onclick="saveSettings()">حفظ</button><button class="btn btn-o" onclick="closeModal()">إلغاء</button>');
@@ -1241,7 +1249,53 @@ function saveSettings(){
   if(bad){toast('تأكد من إدخال وقت بداية ونهاية صحيح لكل حصة',true);return;}
   if(!_setTmp.att.length){toast('اختر حصة تحضير واحدة على الأقل',true);return;}
   var data={periods:_setTmp.periods,att:_setTmp.att};
-  wr('att_settings/'+A.code,data).then(function(){A.S=normSettings(data);closeModal();renderAdmin();toast('تم حفظ الإعدادات ✓');}).catch(function(){toast('تعذّر الحفظ',true);});
+  Promise.all([wr('att_settings/'+A.code,data),waSaveSettings()]).then(function(){A.S=normSettings(data);closeModal();renderAdmin();toast('تم حفظ الإعدادات ✓');}).catch(function(){toast('تعذّر الحفظ',true);});
+}
+
+// ---------- الإرسال التلقائي عبر واتساب (خادم rabit-wa) ----------
+// عند بداية كل حصة تحضير يرسل الخادم لمعلم كل فصل لم يُحضَّر رسالة واتساب برابطه، دفعة واحدة، دون فتح واتساب
+var WA_API='';
+var WA_ST={sent:['✓ أُرسل','ok'],delivered:['✓✓ وصلت','ok'],read:['✓✓ قُرئت','ok'],failed:['⚠️ تعذّر الإرسال','no'],no_phone:['⚠️ بلا رقم جوال','warn'],no_link:['⚠️ بلا رابط','warn'],done:['',''] };
+function waLogP(p){return (A.waLog&&A.waLog['p'+p])||null;}
+function waLine(p,P,n){
+  if(!A.wa||!A.wa.on||!n||!isToday()) return '';
+  var L=waLogP(p),at=toMin(P.s)+(+A.wa.offset||0);
+  if(L&&L.done){
+    var bad=Object.keys(L.sent||{}).filter(function(k){var st=L.sent[k].status;return st==='failed'||st==='no_phone'||st==='no_link';}).length;
+    return '<div class="muted" style="font-size:11px;margin-top:6px">📲 أُرسل تلقائياً '+hm(L.done)+' لـ'+(L.n||0)+' معلماً'+(bad?' • <b style="color:var(--rd)">'+bad+' لم تصل</b>':'')+'</div>';
+  }
+  if(L&&L.claim) return '<div class="muted" style="font-size:11px;margin-top:6px">📲 جاري الإرسال التلقائي…</div>';
+  return nowMin()<at?'<div class="muted" style="font-size:11px;margin-top:6px">⏰ يُرسل تلقائياً '+pad2(Math.floor(at/60))+':'+pad2(at%60)+'</div>':'';
+}
+function waBadge(p,tid){
+  var L=waLogP(p),s=L&&L.sent&&L.sent[String(tid)];
+  if(!s||!WA_ST[s.status]||!WA_ST[s.status][0]) return '';
+  return '<span class="badge '+WA_ST[s.status][1]+'" title="'+esc(s.err||'الإرسال التلقائي')+'">📲 '+WA_ST[s.status][0]+'</span>';
+}
+function waSettingsHtml(){
+  var w=A.wa||{};
+  return '<hr style="border:none;border-top:1px solid #eef1f6;margin:16px 0">'+
+    '<label class="f">📲 الإرسال التلقائي عبر واتساب</label>'+
+    (!WA_API?'<div class="muted">لم يُفعَّل بعد — يُربط بعد تجهيز حساب واتساب للأعمال لدى Meta.</div>':
+    '<label style="display:flex;align-items:center;gap:8px;margin:6px 0;cursor:pointer"><input type="checkbox" id="fWaOn"'+(w.on?' checked':'')+'> إرسال رابط التحضير تلقائياً لمعلمي كل حصة تحضير</label>'+
+    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="muted">موعد الإرسال:</span><select id="fWaOff" style="width:auto">'+
+      [[0,'عند بداية الحصة'],[5,'بعد بدايتها بـ5 دقائق'],[10,'بعد بدايتها بـ10 دقائق']].map(function(o){return '<option value="'+o[0]+'"'+((+w.offset||0)===o[0]?' selected':'')+'>'+o[1]+'</option>';}).join('')+'</select></div>'+
+    '<div class="muted" style="margin-top:6px">يُرسل لمعلم كل فصل لم يُحضَّر بعد، حسب جدول الحصص، أيام الدراسة فقط.</div>'+
+    '<button class="btn btn-o btn-sm" style="margin-top:8px" onclick="waTest()">إرسال رسالة تجريبية إلى جوالي</button>');
+}
+function waSaveSettings(){
+  if(!WA_API||!$('fWaOn')) return Promise.resolve();
+  var w={on:$('fWaOn').checked,offset:+$('fWaOff').value,by:A.inv.name||'',at:Date.now()};
+  return wr('att_wa/'+A.code,w).then(function(){A.wa=w;});
+}
+function waCall(path,body){
+  return fetch(WA_API+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({token:A.token,school:A.code},body))})
+    .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.err||j.error||('HTTP '+r.status));return j;});});
+}
+function waTest(){
+  if(!A.inv.phone){toast('لا يوجد رقم جوال في دعوتك',true);return;}
+  toast('جاري الإرسال…');
+  waCall('/test',{}).then(function(){toast('أُرسلت رسالة تجريبية إلى '+A.inv.phone+' ✓');}).catch(function(e){toast('تعذّر الإرسال: '+e.message,true);});
 }
 
 // ---------- إرسال الروابط ----------
@@ -1276,6 +1330,7 @@ function renderSendBody(){
     html+='<div class="card plist">'+items.map(function(x){
       var r=recFor(SEND.p,x.cid);
       var badge=r?'<span class="badge ok">✅ '+hm(r.at)+'</span>':!live?'<span class="badge no">لم يُحضَّر</span>':SEND.sent[x.t.id]?'<span class="badge">✓ أُرسل</span>':'<span class="badge warn">⏳ لم يحضّر</span>';
+      if(!r) badge=waBadge(SEND.p,x.t.id)+badge;
       var btn=r?'<button class="btn btn-l btn-sm" onclick="viewRecord('+SEND.p+',\''+x.cid+'\')">عرض</button>':live?'<button class="ib" title="واتساب" onclick="sendOne(\''+x.t.id+'\',\''+x.cid+'\')">📲</button>':'';
       return '<div class="row"><div class="main"><div class="nm">'+esc(x.t.name)+'</div><div class="sub">'+esc(clsName(A.classes[x.cid]))+(x.sub?' • حصة انتظار':'')+'</div></div>'+badge+btn+'</div>';
     }).join('')+'</div>';
