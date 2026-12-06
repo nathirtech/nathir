@@ -204,6 +204,17 @@ export default {
       return new Response('ok');
     }
     if (u.pathname === '/status') return json({ ok: true, configured: !!(env.WA_TOKEN && env.WA_PHONE_ID && env.WA_TEMPLATE), now: riyadhNow() });
+    // فحص الإعداد دون إرسال: صلاحية المفتاح، بيانات الرقم، وحالة القالب لدى Meta (لا يُظهر المفتاح)
+    if (u.pathname === '/check') {
+      const g = p => fetch('https://graph.facebook.com/v21.0/' + p, { headers: { 'Authorization': 'Bearer ' + env.WA_TOKEN } }).then(r => r.json()).catch(e => ({ error: { message: e.message } }));
+      const phone = await g(env.WA_PHONE_ID + '?fields=display_phone_number,verified_name,quality_rating,code_verification_status');
+      const tpl = env.WA_WABA_ID ? await g(env.WA_WABA_ID + '/message_templates?name=' + encodeURIComponent(env.WA_TEMPLATE) + '&fields=name,status,category,language,rejected_reason') : null;
+      return json({
+        token: phone.error ? 'invalid: ' + (phone.error.message || '') : 'ok',
+        phone: phone.error ? null : { number: phone.display_phone_number, name: phone.verified_name, quality: phone.quality_rating },
+        template: !tpl ? 'unknown' : tpl.error ? 'error: ' + tpl.error.message : (tpl.data || []).map(t => ({ status: t.status, category: t.category, language: t.language, rejected: t.rejected_reason })),
+      });
+    }
     if (req.method !== 'POST') return json({ error: 'not found' }, 404);
     const b = await req.json().catch(() => ({}));
     const inv = await authInvite(env, b.token, b.school);
