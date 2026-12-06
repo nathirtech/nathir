@@ -1293,9 +1293,11 @@ function waCall(path,body){
     .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.err||j.error||('HTTP '+r.status));return j;});});
 }
 function waTest(){
-  if(!A.inv.phone){toast('لا يوجد رقم جوال في دعوتك',true);return;}
+  var ph=prompt('رقم الجوال الذي تصله الرسالة التجريبية:',A.inv.phone||'');
+  if(ph===null) return;
+  if(!normPhone(ph)){toast('أدخل رقم جوال صحيح',true);return;}
   toast('جاري الإرسال…');
-  waCall('/test',{}).then(function(){toast('أُرسلت رسالة تجريبية إلى '+A.inv.phone+' ✓');}).catch(function(e){toast('تعذّر الإرسال: '+e.message,true);});
+  waCall('/test',{phone:ph}).then(function(){toast('أُرسلت رسالة تجريبية إلى '+ph+' ✓');}).catch(function(e){toast('تعذّر الإرسال: '+e.message,true);});
 }
 
 // ---------- إرسال الروابط ----------
