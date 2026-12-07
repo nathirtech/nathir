@@ -170,6 +170,32 @@ export async function sendPeriod(env, school, p, R, by, log = console.log) {
   return { school, p, n, skipped: skipped.length };
 }
 
+// ---------- مراقبة حالة القالب: تنبيه واحد على جوال المسؤول (NOTIFY_PHONE) عند الموافقة أو الرفض ----------
+export async function watchTemplate(env, log = console.log) {
+  if (!env.NOTIFY_PHONE || !env.WA_WABA_ID) return { skipped: 'no_notify' };
+  const db = fb(env), st = (await db.get('att_wa_notify/' + env.WA_TEMPLATE)) || {};
+  if (st.done || (st.tries || 0) >= 3) return { skipped: 'done' };
+  const tpl = await fetch('https://graph.facebook.com/v21.0/' + env.WA_WABA_ID + '/message_templates?name=' + encodeURIComponent(env.WA_TEMPLATE) + '&fields=status,rejected_reason',
+    { headers: { 'Authorization': 'Bearer ' + env.WA_TOKEN } }).then(r => r.json()).catch(() => ({}));
+  const t = (tpl.data || [])[0];
+  if (!t || (t.status !== 'APPROVED' && t.status !== 'REJECTED')) return { status: t ? t.status : 'unknown' };
+  let r;
+  if (t.status === 'APPROVED') {
+    // القالب نفسه = التنبيه + التجربة الأولى
+    r = await sendTemplate(env, normPhone(env.NOTIFY_PHONE), ['مدير المنصة', 'الفصل التجريبي', 'رسالة تجريبية: وافقت Meta على القالب ✅', 'منصة رابط'], 'test');
+  } else {
+    // القالب مرفوض فلا يمكن إرساله؛ قالب hello_world الافتراضي إشارة للرفض
+    const res = await fetch('https://graph.facebook.com/v21.0/' + env.WA_PHONE_ID + '/messages', {
+      method: 'POST', headers: { 'Authorization': 'Bearer ' + env.WA_TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', to: normPhone(env.NOTIFY_PHONE), type: 'template', template: { name: 'hello_world', language: { code: 'en_US' } } }),
+    });
+    r = { ok: res.ok };
+  }
+  await db.put('att_wa_notify/' + env.WA_TEMPLATE, { status: t.status, reason: t.rejected_reason || '', done: !!r.ok, tries: (st.tries || 0) + 1, err: r.err || '', at: Date.now() });
+  log('template ' + t.status + ' notify ' + (r.ok ? 'sent' : 'failed ' + (r.err || '')));
+  return { status: t.status, notified: r.ok };
+}
+
 // ---------- طلبات التطبيق و Meta ----------
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' };
 const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, CORS) });
@@ -183,9 +209,11 @@ async function authInvite(env, token, school) {
   return list.indexOf(school) >= 0 ? inv : null;
 }
 
+const HOURLY = '0 * * * *';
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runSchedule(env, new Date(event.scheduledTime)).catch(e => console.log('run error', e.message)));
+    if (event.cron === HOURLY) ctx.waitUntil(watchTemplate(env).catch(e => console.log('watch error', e.message)));
+    else ctx.waitUntil(runSchedule(env, new Date(event.scheduledTime)).catch(e => console.log('run error', e.message)));
   },
   async fetch(req, env) {
     const u = new URL(req.url);
