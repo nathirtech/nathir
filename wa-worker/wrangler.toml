@@ -4,7 +4,8 @@ compatibility_date = "2026-11-01"
 
 # كل دقيقة من 06:00 إلى 11:59 بتوقيت الرياض (03:00–08:59 UTC)، الأحد إلى الخميس
 [triggers]
-crons = ["* 3-8 * * SUN-THU"]
+# والثاني كل ساعة: مراقبة حالة القالب وتنبيه NOTIFY_PHONE مرة واحدة
+crons = ["* 3-8 * * SUN-THU", "0 * * * *"]
 
 [vars]
 FB_URL = "https://rabit-platform-default-rtdb.europe-west1.firebasedatabase.app"
@@ -17,3 +18,4 @@ WA_WABA_ID = "2206272170256450"
 #   npx wrangler secret put WA_TOKEN      (مفتاح الوصول الدائم من Meta)
 #   npx wrangler secret put WA_PHONE_ID   (معرّف رقم الهاتف في WhatsApp Manager)
 #   npx wrangler secret put WA_VERIFY     (أي كلمة سر تختارها لتأكيد webhook)
+#   npx wrangler secret put NOTIFY_PHONE  (جوال المسؤول لتنبيه موافقة القالب)
