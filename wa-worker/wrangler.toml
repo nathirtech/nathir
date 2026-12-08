@@ -12,7 +12,7 @@ FB_URL = "https://rabit-platform-default-rtdb.europe-west1.firebasedatabase.app"
 APP_URL = "https://rabittec.com"
 WA_TEMPLATE = "att_period_reminder"
 WA_LANG = "ar"
-WA_WABA_ID = "2206272170256450"
+WA_WABA_ID = "1655375055493480"
 
 # الأسرار تُضاف مرة واحدة ولا تُكتب هنا:
 #   npx wrangler secret put WA_TOKEN      (مفتاح الوصول الدائم من Meta)
