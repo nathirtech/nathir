@@ -191,7 +191,7 @@ export async function watchTemplate(env, log = console.log) {
     });
     r = { ok: res.ok };
   }
-  await db.put('att_wa_notify/' + env.WA_TEMPLATE, { status: t.status, reason: t.rejected_reason || '', done: !!r.ok, tries: (st.tries || 0) + 1, err: r.err || '', at: Date.now() });
+  await db.put('att_wa_notify/' + env.WA_TEMPLATE, { status: t.status, reason: t.rejected_reason || '', done: !!r.ok, id: r.id || '', tries: (st.tries || 0) + 1, err: r.err || '', at: Date.now() });
   log('template ' + t.status + ' notify ' + (r.ok ? 'sent' : 'failed ' + (r.err || '')));
   return { status: t.status, notified: r.ok };
 }
@@ -228,6 +228,8 @@ export default {
       for (const e of toArr(body.entry)) for (const c of toArr(e.changes)) for (const s of toArr(c.value && c.value.statuses)) {
         const ref = await db.get('att_wa_msg/' + String(s.id).replace(/[.#$\[\]\/]/g, '_')).catch(() => null);
         if (ref && ref.path) await db.patch(ref.path, { status: s.status, ...(s.errors ? { err: (s.errors[0].error_data && s.errors[0].error_data.details) || s.errors[0].title } : {}) }).catch(() => {});
+        // سجل تشخيصي لكل حالة تسليم (آخر حالة لكل رسالة) لتتبع الرسائل التي لا تصل
+        await db.put('att_wa_status/' + String(s.id).replace(/[.#$\[\]\/]/g, '_'), { status: s.status, to: String(s.recipient_id || '').slice(-4), at: Date.now(), ...(s.errors ? { code: s.errors[0].code, err: (s.errors[0].error_data && s.errors[0].error_data.details) || s.errors[0].title } : {}) }).catch(() => {});
       }
       return new Response('ok');
     }
