@@ -237,12 +237,12 @@ export default {
     // فحص الإعداد دون إرسال: صلاحية المفتاح، بيانات الرقم، وحالة القالب لدى Meta (لا يُظهر المفتاح)
     if (u.pathname === '/check') {
       const g = p => fetch('https://graph.facebook.com/v21.0/' + p, { headers: { 'Authorization': 'Bearer ' + env.WA_TOKEN } }).then(r => r.json()).catch(e => ({ error: { message: e.message } }));
-      const phone = await g(env.WA_PHONE_ID + '?fields=display_phone_number,verified_name,quality_rating,code_verification_status');
+      const phone = await g(env.WA_PHONE_ID + '?fields=display_phone_number,verified_name,quality_rating,code_verification_status,name_status,messaging_limit_tier');
       const tpl = env.WA_WABA_ID ? await g(env.WA_WABA_ID + '/message_templates?name=' + encodeURIComponent(env.WA_TEMPLATE) + '&fields=name,status,category,language,rejected_reason') : null;
       const subs = env.WA_WABA_ID ? await g(env.WA_WABA_ID + '/subscribed_apps') : null;
       return json({
         token: phone.error ? 'invalid: ' + (phone.error.message || '') : 'ok',
-        phone: phone.error ? null : { number: phone.display_phone_number, name: phone.verified_name, quality: phone.quality_rating },
+        phone: phone.error ? null : { number: phone.display_phone_number, name: phone.verified_name, quality: phone.quality_rating, name_status: phone.name_status, limit: phone.messaging_limit_tier },
         webhook: !subs ? 'unknown' : subs.error ? 'error: ' + subs.error.message : (subs.data || []).length ? 'subscribed' : 'NOT subscribed',
         template: !tpl ? 'unknown' : tpl.error ? 'error: ' + tpl.error.message : (tpl.data || []).map(t => ({ status: t.status, category: t.category, language: t.language, rejected: t.rejected_reason })),
       });
