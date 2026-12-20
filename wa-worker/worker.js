@@ -9,7 +9,7 @@
 
 const TZ_OFFSET_MIN = 180; // توقيت الرياض UTC+3 دون توقيت صيفي
 const CATCHUP_MIN = 20;    // إن فات موعد الإرسال (توقف مؤقت) يُرسل خلال هذه الدقائق فقط
-const MAX_PER_RUN = 80;    // حد أعلى للرسائل في الحصة الواحدة لكل مدرسة (حماية من الإرسال الخاطئ)
+const MAX_PER_RUN = 40;    // حد أعلى للرسائل في التشغيل الواحد: Cloudflare المجاني يسمح بـ50 طلباً خارجياً فقط لكل تشغيل
 const PNAMES = ['الأولى','الثانية','الثالثة','الرابعة','الخامسة','السادسة','السابعة','الثامنة'];
 
 // ---------- أدوات ----------
@@ -140,7 +140,12 @@ export async function runSchedule(env, now = new Date(), log = console.log) {
   if (!weeks) { log('calendar parse failed — not sending'); return { error: 'calendar' }; }
   if (!isSchoolDay(weeks, R.key)) return { skipped: 'holiday' };
   const results = [];
-  for (const d of due) results.push(await sendPeriod(env, d.school, d.p, R, 'auto', log));
+  // حصة واحدة فقط في كل تشغيل (كل دقيقة): حصتان في نفس الدقيقة تتجاوزان حد الطلبات فينقطع الإرسال في منتصفه
+  for (const d of due) {
+    const r = await sendPeriod(env, d.school, d.p, R, 'auto', log);
+    results.push(r);
+    if (r.skipped !== 'already_sent') break;
+  }
   return { results };
 }
 
@@ -159,13 +164,15 @@ export async function sendPeriod(env, school, p, R, by, log = console.log) {
   const { out, skipped } = buildBatch({ teachers, sched, classes, keys, records, school, schoolName, dow: R.dow, p });
   const sent = {};
   skipped.forEach(s => { sent[s.tid] = { cid: s.cid, status: s.why }; });
+  const refs = {};
   for (const m of out.slice(0, MAX_PER_RUN)) {
     const r = await sendTemplate(env, m.phone, [m.name, m.cls, pLabel(p), m.schoolName], m.suffix);
     sent[m.tid] = r.ok ? { cid: m.cid, status: 'sent', id: r.id || '', at: Date.now() } : { cid: m.cid, status: 'failed', err: r.err, at: Date.now() };
-    if (r.ok && r.id) await db.put('att_wa_msg/' + r.id.replace(/[.#$\[\]\/]/g, '_'), { path: logPath + '/sent/' + m.tid }).catch(() => {});
+    if (r.ok && r.id) refs[r.id.replace(/[.#$\[\]\/]/g, '_')] = { path: logPath + '/sent/' + m.tid };
   }
   const n = Object.values(sent).filter(s => s.status === 'sent').length;
   await db.patch(logPath, { sent, n, done: Date.now() });
+  if (Object.keys(refs).length) await db.patch('att_wa_msg', refs).catch(() => {}); // طلب واحد بدل طلب لكل رسالة
   log(school + ' p' + p + ' ' + R.key + ': sent ' + n + ', skipped ' + skipped.length);
   return { school, p, n, skipped: skipped.length };
 }
