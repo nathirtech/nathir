@@ -76,6 +76,7 @@ label.f{display:block;font-size:12px;font-weight:700;color:var(--tm);margin-bott
 .mtab.on{background:var(--gd);color:#fff;border-color:var(--gd)}
 .daybar{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
 .sv-card{padding:14px 16px;margin-bottom:10px}
+.circ-pages img{display:block;width:100%;border:1px solid var(--bd);border-radius:10px;margin-bottom:10px;background:#fff}
 .sv-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:10px}
 .sv-head .nm{font-weight:800;color:var(--gd);font-size:15px}
 .chk{display:flex;align-items:center;gap:8px;padding:7px 4px;border-bottom:1px solid #f1f3f8;font-size:13px;cursor:pointer}
@@ -344,6 +345,7 @@ table.grid td.attc{background:#f3fbf6}
     <div id="aSetupNote"></div>
     <div class="topbar">
       <div class="mtabs" id="aMain">
+        <button class="mtab" data-s="circ" onclick="setSection('circ')">📢 التعاميم</button>
         <button class="mtab on" data-s="att" onclick="setSection('att')">📋 سجل الغياب والتأخر</button>
         <button class="mtab" data-s="surv" onclick="setSection('surv')">📝 الاستبانات</button>
         <button class="mtab" data-s="plan" onclick="setSection('plan')">📚 الخطة الأسبوعية</button>
@@ -361,6 +363,7 @@ table.grid td.attc{background:#f3fbf6}
     </div>
     <div id="secPlan" class="hidden"></div>
     <div id="secSurv" class="hidden"></div>
+    <div id="secCirc" class="hidden"></div>
   </div>
 </div>
 
@@ -562,6 +565,7 @@ function boot(){
   if(sv){var sp=sv.split('.');return openPublicForm(sp[0],sp[1]);}
   if(inv) return openInviteLink(inv);
   if(tl){
+    T.pendCirc=q.get('c')||'';
     var p=tl.split('.').map(decodeURIComponent);
     return openTeacherLink(p[0],p[1],p[2]);
   }
@@ -699,7 +703,7 @@ function renderDayBar(){
     return '<option value="'+k+'"'+(k===A.day?' selected':'')+(d>today?' disabled':'')+'>'+DAYS[d.getDay()]+' '+d.getDate()+'/'+(d.getMonth()+1)+'</option>';
   }).join('');
   // الاستبانات لا ترتبط بيوم، والخطة الأسبوعية تحتاج الأسبوع فقط
-  if(A.sec==='surv'){$('aDayBar').innerHTML='';return;}
+  if(A.sec==='surv'||A.sec==='circ'){$('aDayBar').innerHTML='';return;}
   var back=plan?weekOf(A.day)!==weekOf(def):A.day!==def,ahead=weekOf(A.day)>weekOf(def);
   $('aDayBar').innerHTML=(back?'<span class="past">'+(plan?(ahead?'عرض أسبوع قادم':'عرض أسبوع سابق'):'عرض يوم سابق')+'</span><button class="btn btn-l btn-sm" onclick="setDay(defaultDay())">↩ '+(plan?'هذا الأسبوع':def===dateKey()?'اليوم':'آخر يوم دراسي')+'</button>':'')+
     '<select onchange="pickWeek(+this.value)">'+wopts+'</select>'+(plan?'':'<select onchange="setDay(this.value)">'+dopts+'</select>');
@@ -716,12 +720,14 @@ function setSection(s){
   $('secAtt').classList.toggle('hidden',s!=='att');
   $('secPlan').classList.toggle('hidden',s!=='plan');
   $('secSurv').classList.toggle('hidden',s!=='surv');
+  $('secCirc').classList.toggle('hidden',s!=='circ');
   // زرّا الإرسال والتصدير في الأعلى خاصّان بسجل الغياب
   $('hdrSend').classList.toggle('hidden',s!=='att');
   $('hdrExport').classList.toggle('hidden',s!=='att');
   renderDayBar();
   if(s==='plan') loadPlans();
   if(s==='surv'){A.svDash=null;loadSurveys();}
+  if(s==='circ') loadCirculars();
 }
 // روابط الخطة والاستبانة تفتح صفحات المنصة نفسها
 function platformBase(){return appBase().replace(/attendance\.html$/,'');}
@@ -793,6 +799,7 @@ function reloadAdmin(){
     renderAdmin();
     if(A.sec==='plan') loadPlans();
     if(A.sec==='surv') loadSurveys();
+    if(A.sec==='circ') loadCirculars();
     toast('تم تحديث البيانات');
   }).catch(function(){toast('تعذّر الاتصال',true);});
 }
@@ -1580,6 +1587,194 @@ function exportPlans(){
     '<div class="sig"><div>وكيل الشؤون التعليمية: ....................<br>التوقيع: ....................</div><div>مدير المدرسة: ....................<br>التوقيع: ....................</div></div></section>');
 }
 
+// ---------- التعاميم (مشتركة مع المنصة: pt_{code}/circulars) ----------
+// الملف يُرفع إلى Cloudinary (كالخطط) ويُحفظ رابطه، فيفتحه المعلم من أي جهاز. ملفات PDF تُعرض صفحاتها صوراً.
+var CLD='https://api.cloudinary.com/v1_1/dqeaptszq/auto/upload',CS={id:null,q:null,i:0,sent:{}};
+// تعديل قائمة التعاميم بمعاملة آمنة: لا تُمسح تعاميم أضافتها المنصة أو جهاز آخر في الوقت نفسه، وتُكتب القائمة متتالية بلا فجوات
+function patchCircs(school,mut){
+  return DB.ref('pt_'+school+'/circulars').transaction(function(cur){var a=toArr(cur);mut(a);return a;})
+    .then(function(r){if(!r.committed)throw new Error('not committed');return toArr(r.snapshot.val());});
+}
+function findCirc(list,id){return toArr(list).find(function(c){return String(c.id)===String(id);});}
+function circTargets(c){var ids=toArr(c.targetIds).map(String);return A.teachers.filter(function(t){return ids.indexOf(String(t.id))>=0;});}
+function circView(c,tid){return toArr(c.views).find(function(v){return String(v.tid)===String(tid);});}
+// صور صفحات الملف: PDF على Cloudinary يُحوَّل صفحةً صفحة إلى JPG (التسليم المباشر لملفات PDF محجوب في الحساب)
+function circPages(c){
+  var u=c&&c.fileUrl;if(!u) return null;
+  var isPdf=/\.pdf$/i.test(u)||c.format==='pdf';
+  if(u.indexOf('cloudinary.com')>=0&&u.indexOf('/image/upload/')>=0){
+    if(!isPdf) return [u];
+    var n=Math.max(1,Math.min(+c.pages||1,30)),out=[];
+    for(var i=1;i<=n;i++) out.push(u.replace('/image/upload/','/image/upload/pg_'+i+',f_jpg,q_85,w_1400/').replace(/\.pdf$/i,'.jpg'));
+    return out;
+  }
+  return /\.(png|jpe?g|gif|webp)$/i.test(u)?[u]:null;
+}
+function circFileHtml(c){
+  var pg=circPages(c);
+  if(pg) return '<div class="circ-pages">'+pg.map(function(u,i){return '<img src="'+esc(u)+'" alt="صفحة '+(i+1)+'" loading="lazy">';}).join('')+'</div>';
+  if(c.fileUrl) return '<a class="btn btn-l btn-w" href="'+esc(c.fileUrl)+'" target="_blank">📎 فتح ملف التعميم</a>';
+  return '<div class="note warn">ملف هذا التعميم محفوظ على جهاز من أضافه في المنصة فقط، فلا يمكن عرضه هنا. يُفضّل إعادة إضافته من التطبيق.</div>';
+}
+
+function loadCirculars(){
+  $('secCirc').innerHTML='<div class="card empty"><div class="spin"></div></div>';
+  rd('pt_'+A.code+'/circulars').then(function(c){A.circs=toArr(c);renderCirculars();})
+    .catch(function(){$('secCirc').innerHTML='<div class="card empty"><span class="e">⚠️</span>تعذّر الاتصال</div>';});
+}
+function renderCirculars(){
+  if(A.sec!=='circ') return;
+  var list=A.circs.slice().sort(function(a,b){return (+b.id||0)-(+a.id||0);});
+  var html='<div class="card sv-card"><div class="sv-head" style="margin-bottom:0"><div><div class="nm">📢 التعاميم</div>'+
+    '<div class="muted">أرسل التعميم لكل معلم برابطه، وتابع من اطّلع عليه ومن لم يطّلع.</div></div>'+
+    '<div class="ops"><button class="btn btn-sm" onclick="newCirc()">➕ تعميم جديد</button></div></div></div>';
+  if(!list.length) html+='<div class="card empty"><span class="e">📢</span>لا توجد تعاميم بعد — أضف تعميماً جديداً.</div>';
+  html+=list.map(function(c){
+    var tg=circTargets(c),seen=tg.filter(function(t){return circView(c,t.id);});
+    var pct=tg.length?Math.round(seen.length*100/tg.length):0,open=String(A.circOpen)===String(c.id);
+    var det=!open?'':'<div class="plist" style="margin-top:10px;border-top:1px solid #eef1f6">'+tg.map(function(t){
+      var v=circView(c,t.id);
+      return '<div class="row"><div class="main"><div class="nm">'+esc(t.name)+'</div><div class="sub">'+esc(t.role||t.subject||'')+'</div></div>'+
+        (v?'<span class="badge ok">✓ اطّلع '+esc(v.date||'')+'</span>':'<span class="badge warn">✗ لم يطّلع</span>'+
+          (t.phone?'<button class="ib" title="إرسال بالواتساب" onclick="sendCircOne(\''+c.id+'\',\''+t.id+'\')">📲</button>':''))+'</div>';
+    }).join('')+(tg.length?'':'<div class="empty">لا يوجد مستلمون</div>')+'</div>';
+    return '<div class="card sv-card"><div class="sv-head"><div style="min-width:0"><div class="nm">📢 '+esc(c.title)+'</div>'+
+      '<div class="muted">'+esc(c.date||'')+(c.by?' • '+esc(c.by):'')+' • '+tg.length+' مستلماً</div></div>'+
+      '<div class="ops">'+
+        '<button class="btn btn-l btn-sm" onclick="viewCirc(\''+c.id+'\')">👁 عرض</button>'+
+        '<button class="btn btn-g btn-sm" onclick="openCircSend(\''+c.id+'\')">📱 إرسال</button>'+
+        '<button class="btn btn-o btn-sm" onclick="exportCirc(\''+c.id+'\')">📄 تقرير</button>'+
+        '<button class="ib" title="حذف" onclick="delCirc(\''+c.id+'\')">🗑️</button></div></div>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center"><span class="badge ok">✓ اطّلع: '+seen.length+'</span>'+
+        '<span class="badge warn">✗ لم يطّلع: '+(tg.length-seen.length)+'</span><span class="badge">'+pct+'%</span>'+
+        '<a href="#" class="muted" style="margin-inline-start:auto;font-size:12px" onclick="A.circOpen='+(open?'null':'\''+c.id+'\'')+';renderCirculars();return false">'+(open?'▲ إخفاء المستلمين':'▼ عرض المستلمين')+'</a></div>'+
+      '<div class="bar"><i style="width:'+pct+'%"></i></div>'+det+'</div>';
+  }).join('');
+  $('secCirc').innerHTML=html;
+}
+function newCirc(){
+  var roles={};A.teachers.forEach(function(t){if(t.role)roles[t.role]=1;});
+  var rbtn=Object.keys(roles).map(function(r){return '<button type="button" class="btn btn-o btn-sm" onclick="circPick(\''+esc(r)+'\')">'+esc(r)+'</button>';}).join('');
+  openModal('تعميم جديد',
+    '<div class="fld"><label class="f">عنوان التعميم</label><input type="text" id="fCT" maxlength="120" placeholder="مثال: تعميم بشأن مواعيد الاختبارات"></div>'+
+    '<div class="fld"><label class="f">ملف التعميم (PDF أو صورة — حتى 10 ميجابايت)</label><input type="file" id="fCF" accept="application/pdf,image/*"></div>'+
+    '<div class="fld"><label class="f">المستلمون</label>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"><button type="button" class="btn btn-o btn-sm" onclick="circPick(\'*\')">تحديد الكل</button>'+
+      '<button type="button" class="btn btn-o btn-sm" onclick="circPick(\'\')">إلغاء التحديد</button>'+rbtn+'</div>'+
+      '<div class="card" style="max-height:260px;overflow:auto">'+A.teachers.map(function(t){
+        return '<label class="row" style="cursor:pointer"><input type="checkbox" class="fCR" value="'+esc(t.id)+'" data-role="'+esc(t.role||'')+'" checked onchange="circCount()">'+
+          '<div class="main"><div class="nm">'+esc(t.name)+'</div><div class="sub">'+esc(t.role||t.subject||'')+'</div></div></label>';
+      }).join('')+'</div><div class="muted" id="fCN" style="margin-top:6px"></div></div>',
+    '<button class="btn" id="fCB" onclick="saveCirc()">💾 حفظ التعميم</button><button class="btn btn-o" onclick="closeModal()">إلغاء</button>');
+  circCount();
+}
+// الكل / لا أحد / إضافة أصحاب مهمة معيّنة إلى التحديد الحالي
+function circPick(r){document.querySelectorAll('.fCR').forEach(function(b){if(r==='*')b.checked=true;else if(r==='')b.checked=false;else if(b.dataset.role===r)b.checked=true;});circCount();}
+function circCount(){var n=document.querySelectorAll('.fCR:checked').length;$('fCN').textContent='المحدَّدون: '+n+' من '+A.teachers.length;}
+function saveCirc(){
+  var title=$('fCT').value.trim(),file=$('fCF').files[0];
+  var ids=[].map.call(document.querySelectorAll('.fCR:checked'),function(b){var t=findT(b.value);return t?t.id:b.value;});
+  if(!title){toast('اكتب عنوان التعميم',true);return;}
+  if(!file){toast('اختر ملف التعميم',true);return;}
+  if(file.size>10*1024*1024){toast('حجم الملف يتجاوز 10 ميجابايت',true);return;}
+  if(!ids.length){toast('حدّد مستلماً واحداً على الأقل',true);return;}
+  var btn=$('fCB');btn.disabled=true;btn.textContent='جاري رفع الملف...';
+  var fd=new FormData();fd.append('file',file);fd.append('upload_preset','rabittec');fd.append('folder','rabit/'+A.code+'/circulars');
+  fetch(CLD,{method:'POST',body:fd}).then(function(r){return r.json();}).then(function(up){
+    if(!up.secure_url) throw new Error(up.error&&up.error.message||'upload');
+    btn.textContent='جاري الحفظ...';
+    var c={id:Date.now(),title:title,fileUrl:up.secure_url,fileName:file.name,format:up.format||'',pages:up.pages||1,
+      date:dateKey(),targetIds:ids,views:[],by:A.inv.name||'',src:'app'};
+    return patchCircs(A.code,function(a){a.push(c);}).then(function(list){
+      A.circs=list;closeModal();renderCirculars();toast('تم حفظ التعميم ✓');
+      openCircSend(c.id);
+    });
+  }).catch(function(e){console.warn(e);btn.disabled=false;btn.textContent='💾 حفظ التعميم';toast('تعذّر رفع الملف أو حفظه، تحقق من الاتصال وحاول مجدداً',true);});
+}
+function viewCirc(id){
+  var c=findCirc(A.circs,id);if(!c)return;
+  openModal(c.title,circFileHtml(c),(c.fileUrl?'<a class="btn btn-o" href="'+esc(c.fileUrl)+'" target="_blank">↗ فتح الملف الأصلي</a>':'')+'<button class="btn" onclick="closeModal()">إغلاق</button>');
+}
+function delCirc(id){
+  var c=findCirc(A.circs,id);if(!c)return;
+  if(!confirm('حذف التعميم «'+c.title+'» نهائياً؟\nسيُحذف من التطبيق والمنصة معاً.'))return;
+  patchCircs(A.code,function(a){var i=a.findIndex(function(x){return String(x.id)===String(id);});if(i>=0)a.splice(i,1);})
+    .then(function(list){A.circs=list;renderCirculars();toast('تم حذف التعميم');}).catch(function(){toast('تعذّر الحذف',true);});
+}
+function circLink(c,tid){return teacherLink(tid)+'&c='+encodeURIComponent(c.id);}
+function msgCirc(c,t){
+  return 'السلام عليكم أ. '+t.name+'\nيرجى الاطلاع على التعميم: «'+c.title+'»\nوتأكيد الاطلاع عبر الرابط:\n'+circLink(c,t.id)+'\n\nإدارة '+A.schoolName;
+}
+function openCircSend(id){
+  var c=findCirc(A.circs,id);if(!c)return;
+  CS={id:String(id),q:null,i:0,sent:{}};
+  openModal('إرسال التعميم','<div class="empty"><div class="spin"></div></div>');
+  ensureAllKeys(circTargets(c)).then(renderCircSend).catch(function(){$('mBody').innerHTML='<div class="empty">تعذّر الاتصال</div>';});
+}
+function renderCircSend(){
+  var c=findCirc(A.circs,CS.id);if(!c)return;
+  var tg=circTargets(c),pend=tg.filter(function(t){return !circView(c,t.id)&&t.phone;});
+  $('mBody').innerHTML='<div class="note" style="margin-bottom:10px">«'+esc(c.title)+'» — يصل كل معلم رابطه الخاص، وعند فتحه وضغط «أقر بالاطلاع» يظهر هنا أنه اطّلع.</div>'+
+    '<div class="card plist">'+tg.map(function(t){
+      var v=circView(c,t.id);
+      return '<div class="row"><div class="main"><div class="nm">'+esc(t.name)+'</div><div class="sub">'+(t.phone?esc(t.phone):'⚠️ بدون رقم جوال')+'</div></div>'+
+        (v?'<span class="badge ok">✓ اطّلع</span>':CS.sent[t.id]?'<span class="badge">✓ أُرسل</span>':'')+
+        (!v&&t.phone?'<button class="ib" onclick="sendCircOne(\''+c.id+'\',\''+t.id+'\',1)">📲</button>':'')+'</div>';
+    }).join('')+'</div>';
+  var q=CS.q;
+  if(q&&CS.i<q.length){var nx=findT(q[CS.i]);$('mFoot').innerHTML='<button class="btn btn-g btn-w" onclick="circNext()">📲 إرسال إلى: '+esc(nx?nx.name:'')+' ('+(CS.i+1)+' من '+q.length+')</button>';}
+  else if(q) $('mFoot').innerHTML='<div class="note" style="width:100%;background:var(--okb);border-color:#bfe5cd;color:var(--ok)">✅ تم فتح الرسائل لجميع المستلمين في القائمة.</div>';
+  else if(pend.length) $('mFoot').innerHTML='<button class="btn btn-g btn-w" onclick="CS.q='+esc(JSON.stringify(pend.map(function(t){return String(t.id);})))+';CS.i=0;renderCircSend()">📤 إرسال لمن لم يطّلع ('+pend.length+')</button>';
+  else $('mFoot').innerHTML='';
+}
+function sendCircOne(cid,tid,inDialog){
+  var c=findCirc(A.circs,cid),t=findT(tid);if(!c||!t)return;
+  var go=function(){waOpen(t.phone,msgCirc(c,t));CS.sent[tid]=true;if(inDialog)renderCircSend();};
+  if(A.keys[tid]) go(); else ensureKey(t).then(go).catch(function(){toast('تعذّر الاتصال',true);});
+}
+function circNext(){var tid=CS.q[CS.i];CS.i++;sendCircOne(CS.id,tid,1);}
+function exportCirc(id){
+  var c=findCirc(A.circs,id);if(!c)return;
+  var tg=circTargets(c),seen=tg.filter(function(t){return circView(c,t.id);}),not=tg.filter(function(t){return !circView(c,t.id);});
+  printDoc('تقرير الاطلاع - '+c.title,'<section class="page">'+pHead('تقرير الاطلاع على تعميم','«'+esc(c.title)+'» — بتاريخ '+esc(c.date||''),new Date())+
+    '<h3>أولاً: من اطّلع ('+seen.length+' من '+tg.length+')</h3><table><thead><tr><th style="width:36px">م</th><th>الاسم</th><th>العمل / التخصص</th><th style="width:120px">تاريخ الاطلاع</th></tr></thead><tbody>'+
+    seen.map(function(t,i){return '<tr><td>'+(i+1)+'</td><td class="nm">'+esc(t.name)+'</td><td>'+esc(t.role||t.subject||'')+'</td><td class="s-p">'+esc(circView(c,t.id).date||'')+'</td></tr>';}).join('')+'</tbody></table>'+
+    '<h3>ثانياً: لم يطّلع ('+not.length+')</h3><table><thead><tr><th style="width:36px">م</th><th>الاسم</th><th>العمل / التخصص</th></tr></thead><tbody>'+
+    not.map(function(t,i){return '<tr><td>'+(i+1)+'</td><td class="nm s-a">'+esc(t.name)+'</td><td>'+esc(t.role||t.subject||'')+'</td></tr>';}).join('')+'</tbody></table>'+
+    '<div class="sig"><div>وكيل المدرسة: ....................<br>التوقيع: ....................</div><div>مدير المدرسة: ....................<br>التوقيع: ....................</div></div></section>');
+}
+
+// ---------- التعاميم عند المعلم ----------
+function tCircMine(){return toArr(T.circs).filter(function(c){return toArr(c.targetIds).map(String).indexOf(T.tid)>=0;});}
+function tCircPending(){
+  var p=tCircMine().filter(function(c){return !circView(c,T.tid);});
+  if(!p.length) return '';
+  return '<div class="card sv-card" style="border-color:#f3d48a;background:#fffaf0"><div class="nm" style="font-weight:800;color:var(--late);margin-bottom:6px">📢 لديك '+(p.length===1?'تعميم بانتظار اطّلاعك':p.length+' تعاميم بانتظار اطّلاعك')+'</div>'+
+    p.map(function(c){return '<div class="row" style="padding:8px 0"><div class="main"><div class="nm">'+esc(c.title)+'</div><div class="sub">'+esc(c.date||'')+'</div></div><button class="btn btn-sm" onclick="openTeacherCirc(\''+c.id+'\')">اطّلاع</button></div>';}).join('')+'</div>';
+}
+function openTeacherCirc(id){
+  var c=findCirc(T.circs,id);
+  T.view='circ';
+  if(!c||tCircMine().indexOf(c)<0){
+    $('tBody').innerHTML='<div class="card empty"><span class="e">📢</span>هذا التعميم غير موجود أو حُذف.</div><button class="btn btn-o btn-w" onclick="teacherRefresh()">→ الرجوع إلى الحصص</button>';return;
+  }
+  var v=circView(c,T.tid);
+  $('tBody').innerHTML='<div class="t-head"><div class="meta">تعميم • '+esc(c.date||'')+'</div><div class="cls">'+esc(c.title)+'</div></div>'+
+    circFileHtml(c)+
+    '<div class="stick" id="tCircAct">'+(v?'<div class="note" style="background:var(--okb);border-color:#bfe5cd;color:var(--ok);text-align:center">✅ اطّلعت على هذا التعميم بتاريخ '+esc(v.date||'')+'</div>':
+      '<button class="btn btn-g btn-lg btn-w" id="tCircBtn" onclick="confirmCirc(\''+c.id+'\')">✅ أقر بالاطلاع على التعميم</button>')+
+    '<button class="btn btn-o btn-w" style="margin-top:8px" onclick="teacherRefresh()">→ الرجوع إلى الحصص</button></div>';
+}
+function confirmCirc(id){
+  var btn=$('tCircBtn');btn.disabled=true;btn.textContent='جاري التأكيد...';
+  var view={tid:T.teacher.id,name:T.teacher.name,date:dateKey(),at:Date.now()};
+  patchCircs(T.school,function(a){
+    var c=a.find(function(x){return String(x.id)===String(id);});if(!c)return;
+    c.views=toArr(c.views);if(!c.views.some(function(v){return String(v.tid)===T.tid;}))c.views.push(view);
+  }).then(function(list){T.circs=list;openTeacherCirc(id);toast('تم تأكيد الاطلاع ✓');})
+    .catch(function(){btn.disabled=false;btn.textContent='✅ أقر بالاطلاع على التعميم';toast('تعذّر التأكيد، تحقق من الاتصال وحاول مجدداً',true);});
+}
+
 // ---------- الاستبانات (مشتركة مع المنصة: pt_{code}/surveys) ----------
 function loadSurveys(){
   $('secSurv').innerHTML='<div class="card empty"><div class="spin"></div></div>';
@@ -2200,13 +2395,16 @@ function startTeacher(school,tid,key){
   rd('att_tkeys/'+school+'/'+tid).then(function(k){
     if(!k||k.key!==key) return blocked('الرابط لم يعد صالحاً','اطلب من إدارة المدرسة إرسال رابط جديد لك.');
     T.school=school;T.tid=String(tid);T.key=key;T.schoolName=k.schoolName||'';
-    return Promise.all([rd('pt_'+school+'/teachers'),rd('att_settings/'+school),rd('att_schedule/'+school+'/'+tid)]).then(function(r){
+    return Promise.all([rd('pt_'+school+'/teachers'),rd('att_settings/'+school),rd('att_schedule/'+school+'/'+tid),rd('pt_'+school+'/circulars').catch(function(){return null;})]).then(function(r){
+      T.circs=toArr(r[3]);
       T.teacher=toArr(r[0]).find(function(t){return String(t.id)===String(tid);});
       if(!T.teacher) return blocked('لم يُعثر على بياناتك','ربما حُذف اسمك من سجل المعلمين. تواصل مع إدارة المدرسة.');
       T.S=normSettings(r[1]);T.sched=r[2]||{};
       $('tSchool').textContent=T.schoolName||'—';$('tLogo').src=schoolLogo(school);$('tName').textContent='أ. '+T.teacher.name;
       renderInstall();show('scrTeacher');
-      teacherRefresh();
+      // رابط تعميم: يفتح التعميم مباشرة بدل شاشة الحصص
+      if(T.pendCirc){var pc=T.pendCirc;T.pendCirc='';openTeacherCirc(pc);}
+      else teacherRefresh();
       clearInterval(T.timer);
       // يتحقق كل 30 ثانية ويفتح التحضير تلقائياً عند بداية الحصة
       T.timer=setInterval(function(){if(T.view==='idle')teacherRefresh(true);},30000);
@@ -2216,7 +2414,7 @@ function startTeacher(school,tid,key){
 function tSlot(d,p){return (T.sched['d'+d]&&T.sched['d'+d]['p'+p])||'';}
 function teacherRefresh(silent){
   if(!T.teacher) return;
-  var reload=silent?Promise.resolve():Promise.all([rd('att_settings/'+T.school),rd('att_schedule/'+T.school+'/'+T.tid)]).then(function(r){T.S=normSettings(r[0]);T.sched=r[1]||{};});
+  var reload=silent?Promise.resolve():Promise.all([rd('att_settings/'+T.school),rd('att_schedule/'+T.school+'/'+T.tid),rd('pt_'+T.school+'/circulars').catch(function(){return T.circs;})]).then(function(r){T.S=normSettings(r[0]);T.sched=r[1]||{};T.circs=toArr(r[2]);});
   reload.then(function(){
     var d=schoolDay(),p=d<0?null:curAttPeriod(T.S);
     if(p&&tSlot(d,p)) return openAttendance(d,p,tSlot(d,p));
@@ -2238,7 +2436,7 @@ function renderTeacherIdle(d,p){
   }
   var sub=p?'<button class="btn btn-o btn-w" style="margin-top:14px" onclick="pickOtherClass()">📋 تحضير فصل آخر (حصة انتظار)</button>':'';
   T.view='idle';
-  $('tBody').innerHTML=head+list+sub;
+  $('tBody').innerHTML=tCircPending()+head+list+sub;
   // أسماء الفصول لحصص اليوم
   if(d>=0) T.S.att.forEach(function(pp){
     var cid=tSlot(d,pp);if(!cid)return;
