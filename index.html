@@ -4028,7 +4028,17 @@ function openCircFile(){
   var cId=parseInt(parts[1]);
   var d=getSD(sCode)||{circulars:[]};
   var c=d.circulars?d.circulars.find(function(x){return x.id===cId;}):null;
-  if(c&&c.fileData){
+  if(c&&c.fileUrl){
+    // تعاميم تطبيق سجل الغياب: الملف على Cloudinary، وصفحات PDF تُعرض صوراً
+    var u=c.fileUrl;
+    if(u.indexOf('cloudinary.com')!==-1&&u.indexOf('/image/upload/')!==-1&&(/\.pdf$/i.test(u)||c.format==='pdf')){
+      var n=Math.max(1,Math.min(+c.pages||1,30)),imgs='';
+      for(var i=1;i<=n;i++) imgs+='<img src="'+u.replace('/image/upload/','/image/upload/pg_'+i+',f_jpg,q_85,w_1400/').replace(/\.pdf$/i,'.jpg')+'" style="display:block;width:100%;max-width:900px;margin:0 auto 10px">';
+      var w2=window.open('','_blank');
+      w2.document.write('<html dir="rtl"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+(c.title||'تعميم')+'</title></head><body style="margin:0;padding:10px;background:#eee">'+imgs+'</body></html>');
+      w2.document.close();
+    } else window.open(u,'_blank');
+  } else if(c&&c.fileData){
     var w=window.open('','_blank');
     w.document.write('<html><body style="margin:0"><iframe src="'+c.fileData+'" width="100%" height="100%" style="border:none;position:fixed;top:0;left:0"></iframe></body></html>');
     w.document.close();
