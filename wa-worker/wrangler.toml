@@ -11,6 +11,7 @@ crons = ["* 3-8 * * SUN-THU", "0 * * * *"]
 FB_URL = "https://rabit-platform-default-rtdb.europe-west1.firebasedatabase.app"
 APP_URL = "https://rabittec.com"
 WA_TEMPLATE = "att_period_reminder"
+WA_CIRC_TEMPLATE = "circular_notice"
 WA_LANG = "ar"
 WA_WABA_ID = "1655375055493480"
 
