@@ -9,6 +9,7 @@
 
 const TZ_OFFSET_MIN = 180; // توقيت الرياض UTC+3 دون توقيت صيفي
 const CATCHUP_MIN = 20;    // إن فات موعد الإرسال (توقف مؤقت) يُرسل خلال هذه الدقائق فقط
+const CIRC_MAX = 35;      // حد رسائل التعميم في الطلب الواحد
 const MAX_PER_RUN = 40;    // حد أعلى للرسائل في التشغيل الواحد: Cloudflare المجاني يسمح بـ50 طلباً خارجياً فقط لكل تشغيل
 const PNAMES = ['الأولى','الثانية','الثالثة','الرابعة','الخامسة','السادسة','السابعة','الثامنة'];
 
@@ -79,13 +80,14 @@ async function loadWeeks(env) {
 }
 
 // ---------- واتساب (Cloud API) ----------
-async function sendTemplate(env, to, params, linkSuffix) {
+async function sendTemplate(env, to, params, linkSuffix, name) {
   const body = {
     messaging_product: 'whatsapp', to, type: 'template',
     template: {
-      name: env.WA_TEMPLATE, language: { code: env.WA_LANG || 'ar' },
+      name: name || env.WA_TEMPLATE, language: { code: env.WA_LANG || 'ar' },
       components: [
-        { type: 'body', parameters: params.map(t => ({ type: 'text', text: String(t) })) },
+        // Meta ترفض المتغيرات التي فيها أسطر جديدة أو مسافات متتالية
+        { type: 'body', parameters: params.map(t => ({ type: 'text', text: String(t == null ? '' : t).replace(/\s+/g, ' ').trim() || '—' })) },
         { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: linkSuffix }] },
       ],
     },
@@ -177,30 +179,73 @@ export async function sendPeriod(env, school, p, R, by, log = console.log) {
   return { school, p, n, skipped: skipped.length };
 }
 
-// ---------- مراقبة حالة القالب: تنبيه واحد على جوال المسؤول (NOTIFY_PHONE) عند الموافقة أو الرفض ----------
+// ---------- مراقبة حالة القوالب: تنبيه واحد لكل قالب على جوال المسؤول (NOTIFY_PHONE) عند الموافقة أو الرفض ----------
+// القالب المعتمد يُرسل نفسه كتنبيه وتجربة أولى؛ المرفوض لا يمكن إرساله فيُرسل hello_world إشارةً للرفض
+function watchList(env) {
+  const out = [{ name: env.WA_TEMPLATE, test: ['مدير المنصة', 'الفصل التجريبي', 'رسالة تجريبية: وافقت Meta على القالب ✅', 'منصة رابط'] }];
+  if (env.WA_CIRC_TEMPLATE) out.push({ name: env.WA_CIRC_TEMPLATE, test: ['مدير المنصة', 'رسالة تجريبية: وافقت Meta على قالب التعاميم ✅', 'منصة رابط'] });
+  return out;
+}
 export async function watchTemplate(env, log = console.log) {
   if (!env.NOTIFY_PHONE || !env.WA_WABA_ID) return { skipped: 'no_notify' };
-  const db = fb(env), st = (await db.get('att_wa_notify/' + env.WA_TEMPLATE)) || {};
-  if (st.done || (st.tries || 0) >= 3) return { skipped: 'done' };
-  const tpl = await fetch('https://graph.facebook.com/v21.0/' + env.WA_WABA_ID + '/message_templates?name=' + encodeURIComponent(env.WA_TEMPLATE) + '&fields=status,rejected_reason',
+  const results = [];
+  for (const w of watchList(env)) results.push(await watchOne(env, w, log));
+  return results.length === 1 ? results[0] : results;
+}
+async function watchOne(env, w, log) {
+  const db = fb(env), st = (await db.get('att_wa_notify/' + w.name)) || {};
+  if (st.done || (st.tries || 0) >= 3) return { name: w.name, skipped: 'done' };
+  const tpl = await fetch('https://graph.facebook.com/v21.0/' + env.WA_WABA_ID + '/message_templates?name=' + encodeURIComponent(w.name) + '&fields=name,status,rejected_reason',
     { headers: { 'Authorization': 'Bearer ' + env.WA_TOKEN } }).then(r => r.json()).catch(() => ({}));
-  const t = (tpl.data || [])[0];
-  if (!t || (t.status !== 'APPROVED' && t.status !== 'REJECTED')) return { status: t ? t.status : 'unknown' };
+  const t = (tpl.data || []).find(x => !x.name || x.name === w.name);
+  if (!t || (t.status !== 'APPROVED' && t.status !== 'REJECTED')) return { name: w.name, status: t ? t.status : 'unknown' };
   let r;
   if (t.status === 'APPROVED') {
-    // القالب نفسه = التنبيه + التجربة الأولى
-    r = await sendTemplate(env, normPhone(env.NOTIFY_PHONE), ['مدير المنصة', 'الفصل التجريبي', 'رسالة تجريبية: وافقت Meta على القالب ✅', 'منصة رابط'], 'test');
+    r = await sendTemplate(env, normPhone(env.NOTIFY_PHONE), w.test, 'test', w.name);
   } else {
-    // القالب مرفوض فلا يمكن إرساله؛ قالب hello_world الافتراضي إشارة للرفض
     const res = await fetch('https://graph.facebook.com/v21.0/' + env.WA_PHONE_ID + '/messages', {
       method: 'POST', headers: { 'Authorization': 'Bearer ' + env.WA_TOKEN, 'Content-Type': 'application/json' },
       body: JSON.stringify({ messaging_product: 'whatsapp', to: normPhone(env.NOTIFY_PHONE), type: 'template', template: { name: 'hello_world', language: { code: 'en_US' } } }),
     });
     r = { ok: res.ok };
   }
-  await db.put('att_wa_notify/' + env.WA_TEMPLATE, { status: t.status, reason: t.rejected_reason || '', done: !!r.ok, id: r.id || '', tries: (st.tries || 0) + 1, err: r.err || '', at: Date.now() });
-  log('template ' + t.status + ' notify ' + (r.ok ? 'sent' : 'failed ' + (r.err || '')));
-  return { status: t.status, notified: r.ok };
+  await db.put('att_wa_notify/' + w.name, { status: t.status, reason: t.rejected_reason || '', done: !!r.ok, id: r.id || '', tries: (st.tries || 0) + 1, err: r.err || '', at: Date.now() });
+  log('template ' + w.name + ' ' + t.status + ' notify ' + (r.ok ? 'sent' : 'failed ' + (r.err || '')));
+  return { name: w.name, status: t.status, notified: r.ok };
+}
+
+// ---------- إرسال تعميم دفعة واحدة لكل مستلميه ----------
+// يتخطى من اطّلع أو من أُرسل له سابقاً (إلا عند resend)، ويسجّل حالة كل معلم في att_wa_circ/{school}/{cid}/sent/{tid}
+export async function sendCircular(env, school, cid, resend, by) {
+  if (!env.WA_CIRC_TEMPLATE) return { error: 'no_template' };
+  const db = fb(env), base = 'att_wa_circ/' + school + '/' + cid;
+  const [circs, teachers, keys, schools, prev] = await Promise.all([
+    db.get('pt_' + school + '/circulars'), db.get('pt_' + school + '/teachers'), db.get('att_tkeys/' + school), db.get('pt_schools'), db.get(base + '/sent'),
+  ]);
+  const c = toArr(circs).find(x => String(x.id) === String(cid));
+  if (!c) return { error: 'not_found' };
+  const sc = toArr(schools).find(x => x && x.code === school), schoolName = (sc && sc.name) || '';
+  const ids = toArr(c.targetIds).map(String), viewed = new Set(toArr(c.views).map(v => String(v.tid)));
+  const out = {}, refs = {}, done = ['sent', 'delivered', 'read'];
+  let n = 0, failed = 0, skipped = 0, already = 0, left = 0;
+  for (const t of toArr(teachers)) {
+    const tid = String(t.id);
+    if (ids.indexOf(tid) < 0 || viewed.has(tid)) continue;
+    const p = prev && prev[tid];
+    if (p && !resend && done.indexOf(p.status) >= 0) { already++; continue; }
+    const phone = normPhone(t.phone);
+    if (!phone || phone.length < 11) { out[tid] = { status: 'no_phone', at: Date.now() }; skipped++; continue; }
+    const k = keys && keys[tid];
+    if (!k || !k.key) { out[tid] = { status: 'no_link', at: Date.now() }; skipped++; continue; }
+    if (n + failed >= CIRC_MAX) { left++; continue; } // 5 قراءات + 35 رسالة + 3 كتابات < حد الـ50 طلباً؛ التطبيق يكمل الباقي
+    const r = await sendTemplate(env, phone, [t.name, c.title, schoolName], [school, tid, k.key].map(encodeURIComponent).join('.') + '.c' + c.id, env.WA_CIRC_TEMPLATE);
+    if (r.ok) { n++; out[tid] = { status: 'sent', id: r.id || '', at: Date.now() }; if (r.id) refs[r.id.replace(/[.#$\[\]\/]/g, '_')] = { path: base + '/sent/' + tid }; }
+    else { failed++; out[tid] = { status: 'failed', err: r.err, at: Date.now() }; }
+  }
+  if (Object.keys(out).length) await db.patch(base + '/sent', out);
+  await db.patch(base, { last: Date.now(), by: by || '' });
+  if (Object.keys(refs).length) await db.patch('att_wa_msg', refs).catch(() => {});
+  return { n, failed, skipped, already, left, err: failed ? (Object.values(out).find(x => x.err) || {}).err : '' };
 }
 
 // ---------- طلبات التطبيق و Meta ----------
@@ -246,12 +291,14 @@ export default {
       const g = p => fetch('https://graph.facebook.com/v21.0/' + p, { headers: { 'Authorization': 'Bearer ' + env.WA_TOKEN } }).then(r => r.json()).catch(e => ({ error: { message: e.message } }));
       const phone = await g(env.WA_PHONE_ID + '?fields=display_phone_number,verified_name,quality_rating,code_verification_status,name_status,messaging_limit_tier');
       const tpl = env.WA_WABA_ID ? await g(env.WA_WABA_ID + '/message_templates?name=' + encodeURIComponent(env.WA_TEMPLATE) + '&fields=name,status,category,language,rejected_reason') : null;
+      const ctpl = env.WA_WABA_ID && env.WA_CIRC_TEMPLATE ? await g(env.WA_WABA_ID + '/message_templates?name=' + encodeURIComponent(env.WA_CIRC_TEMPLATE) + '&fields=name,status,category,language,rejected_reason') : null;
       const subs = env.WA_WABA_ID ? await g(env.WA_WABA_ID + '/subscribed_apps') : null;
       return json({
         token: phone.error ? 'invalid: ' + (phone.error.message || '') : 'ok',
         phone: phone.error ? null : { number: phone.display_phone_number, name: phone.verified_name, quality: phone.quality_rating, name_status: phone.name_status, limit: phone.messaging_limit_tier },
         webhook: !subs ? 'unknown' : subs.error ? 'error: ' + subs.error.message : (subs.data || []).length ? 'subscribed' : 'NOT subscribed',
         template: !tpl ? 'unknown' : tpl.error ? 'error: ' + tpl.error.message : (tpl.data || []).map(t => ({ status: t.status, category: t.category, language: t.language, rejected: t.rejected_reason })),
+        circ_template: !ctpl ? 'unknown' : ctpl.error ? 'error: ' + ctpl.error.message : (ctpl.data || []).filter(t => t.name === env.WA_CIRC_TEMPLATE).map(t => ({ status: t.status, category: t.category, rejected: t.rejected_reason })),
       });
     }
     if (req.method !== 'POST') return json({ error: 'not found' }, 404);
@@ -271,6 +318,11 @@ export default {
       const R = riyadhNow();
       if (R.dow > 4) return json({ error: 'weekend' }, 400);
       return json(await sendPeriod(env, b.school, +b.p, R, 'manual:' + (inv.name || '')));
+    }
+    // إرسال تعميم دفعة واحدة
+    if (u.pathname === '/circ') {
+      const r = await sendCircular(env, b.school, b.cid, !!b.resend, inv.name || '');
+      return json(r, r.error ? 400 : 200);
     }
     return json({ error: 'not found' }, 404);
   },

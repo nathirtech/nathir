@@ -565,8 +565,9 @@ function boot(){
   if(sv){var sp=sv.split('.');return openPublicForm(sp[0],sp[1]);}
   if(inv) return openInviteLink(inv);
   if(tl){
-    T.pendCirc=q.get('c')||'';
     var p=tl.split('.').map(decodeURIComponent);
+    // رابط تعميم: ?t=SCHOOL.TID.KEY.c<id> (زر رسالة واتساب الرسمية) أو ‎&c=<id>
+    T.pendCirc=(p[3]&&p[3].charAt(0)==='c')?p[3].slice(1):(q.get('c')||'');
     return openTeacherLink(p[0],p[1],p[2]);
   }
   var s=LS.get('att_session');
@@ -1701,36 +1702,72 @@ function delCirc(id){
   patchCircs(A.code,function(a){var i=a.findIndex(function(x){return String(x.id)===String(id);});if(i>=0)a.splice(i,1);})
     .then(function(list){A.circs=list;renderCirculars();toast('تم حذف التعميم');}).catch(function(){toast('تعذّر الحذف',true);});
 }
-function circLink(c,tid){return teacherLink(tid)+'&c='+encodeURIComponent(c.id);}
+function circLink(c,tid){return teacherLink(tid)+'.c'+encodeURIComponent(c.id);}
 function msgCirc(c,t){
   return 'السلام عليكم أ. '+t.name+'\nيرجى الاطلاع على التعميم: «'+c.title+'»\nوتأكيد الاطلاع عبر الرابط:\n'+circLink(c,t.id)+'\n\nإدارة '+A.schoolName;
 }
 function openCircSend(id){
   var c=findCirc(A.circs,id);if(!c)return;
-  CS={id:String(id),q:null,i:0,sent:{}};
+  if(CS.ref) CS.ref.off();
+  CS={id:String(id),q:null,i:0,sent:{},log:{},busy:false,ref:null};
   openModal('إرسال التعميم','<div class="empty"><div class="spin"></div></div>');
-  ensureAllKeys(circTargets(c)).then(renderCircSend).catch(function(){$('mBody').innerHTML='<div class="empty">تعذّر الاتصال</div>';});
+  ensureAllKeys(circTargets(c)).then(function(){
+    // حالة الإرسال الجماعي لكل معلم (أُرسل / وصل / قُرئ) تتحدث لحظة بلحظة
+    CS.ref=DB.ref('att_wa_circ/'+A.code+'/'+id+'/sent');
+    CS.ref.on('value',function(s){CS.log=s.val()||{};if(!$('modal').classList.contains('hidden')&&$('mTitle').textContent==='إرسال التعميم')renderCircSend();});
+    renderCircSend();
+  }).catch(function(){$('mBody').innerHTML='<div class="empty">تعذّر الاتصال</div>';});
 }
 function renderCircSend(){
   var c=findCirc(A.circs,CS.id);if(!c)return;
   var tg=circTargets(c),pend=tg.filter(function(t){return !circView(c,t.id)&&t.phone;});
+  var waDone=function(t){var x=CS.log[String(t.id)];return x&&['sent','delivered','read'].indexOf(x.status)>=0;};
+  var batch=pend.filter(function(t){return !waDone(t);});
   $('mBody').innerHTML='<div class="note" style="margin-bottom:10px">«'+esc(c.title)+'» — يصل كل معلم رابطه الخاص، وعند فتحه وضغط «أقر بالاطلاع» يظهر هنا أنه اطّلع.</div>'+
+    (WA_API?'<button class="btn btn-g btn-w btn-lg" style="margin-bottom:10px" id="circBatch" '+(CS.busy||!batch.length?'disabled':'')+' onclick="circBatch()">'+
+      (CS.busy?'⏳ جاري الإرسال…':batch.length?'📤 إرسال للجميع دفعة واحدة عبر واتساب ('+batch.length+')':'✅ أُرسل التعميم لجميع المستلمين')+'</button>'+
+      (!batch.length&&pend.length?'<div style="text-align:center;margin:-4px 0 10px"><a href="#" class="muted" onclick="circBatch(true);return false">إعادة الإرسال لمن لم يطّلع ('+pend.length+')</a></div>':''):'')+
     '<div class="card plist">'+tg.map(function(t){
       var v=circView(c,t.id);
       return '<div class="row"><div class="main"><div class="nm">'+esc(t.name)+'</div><div class="sub">'+(t.phone?esc(t.phone):'⚠️ بدون رقم جوال')+'</div></div>'+
-        (v?'<span class="badge ok">✓ اطّلع</span>':CS.sent[t.id]?'<span class="badge">✓ أُرسل</span>':'')+
+        (v?'<span class="badge ok">✓ اطّلع</span>':circWaBadge(t.id)+(CS.sent[t.id]?'<span class="badge">✓ فُتحت رسالة يدوية</span>':''))+
         (!v&&t.phone?'<button class="ib" onclick="sendCircOne(\''+c.id+'\',\''+t.id+'\',1)">📲</button>':'')+'</div>';
     }).join('')+'</div>';
   var q=CS.q;
   if(q&&CS.i<q.length){var nx=findT(q[CS.i]);$('mFoot').innerHTML='<button class="btn btn-g btn-w" onclick="circNext()">📲 إرسال إلى: '+esc(nx?nx.name:'')+' ('+(CS.i+1)+' من '+q.length+')</button>';}
   else if(q) $('mFoot').innerHTML='<div class="note" style="width:100%;background:var(--okb);border-color:#bfe5cd;color:var(--ok)">✅ تم فتح الرسائل لجميع المستلمين في القائمة.</div>';
-  else if(pend.length) $('mFoot').innerHTML='<button class="btn btn-g btn-w" onclick="CS.q='+esc(JSON.stringify(pend.map(function(t){return String(t.id);})))+';CS.i=0;renderCircSend()">📤 إرسال لمن لم يطّلع ('+pend.length+')</button>';
+  else if(pend.length) $('mFoot').innerHTML='<button class="btn btn-o btn-w" onclick="CS.q='+esc(JSON.stringify(pend.map(function(t){return String(t.id);})))+';CS.i=0;renderCircSend()">📲 إرسال يدوي واحداً واحداً ('+pend.length+')</button>';
   else $('mFoot').innerHTML='';
 }
 function sendCircOne(cid,tid,inDialog){
   var c=findCirc(A.circs,cid),t=findT(tid);if(!c||!t)return;
   var go=function(){waOpen(t.phone,msgCirc(c,t));CS.sent[tid]=true;if(inDialog)renderCircSend();};
   if(A.keys[tid]) go(); else ensureKey(t).then(go).catch(function(){toast('تعذّر الاتصال',true);});
+}
+function circWaBadge(tid){
+  var x=CS.log[String(tid)];if(!x||!WA_ST[x.status]||!WA_ST[x.status][0]) return '';
+  return '<span class="badge '+WA_ST[x.status][1]+'" title="'+esc(x.err||'الإرسال عبر واتساب')+'">📲 '+WA_ST[x.status][0]+'</span>';
+}
+// الإرسال الجماعي عبر رقم المدرسة الرسمي (WhatsApp Cloud API): رسالة لكل مستلم لم يطّلع، في طلب واحد
+function circBatch(resend){
+  var c=findCirc(A.circs,CS.id);if(!c||CS.busy)return;
+  if(resend&&!confirm('إعادة إرسال التعميم لكل من لم يطّلع عليه بعد؟'))return;
+  CS.busy=true;renderCircSend();
+  var run=function(tot){
+    return waCall('/circ',{cid:c.id,resend:!!resend}).then(function(r){
+      tot.n+=r.n;tot.failed+=r.failed;tot.skipped=r.skipped;tot.err=r.err||tot.err;
+      resend=false;
+      if(r.left>0&&r.n+r.failed>0) return run(tot); // الدفعة أكبر من حد التشغيل الواحد: نكمل الباقي
+      return tot;
+    });
+  };
+  run({n:0,failed:0,skipped:0,err:''}).then(function(t){
+    CS.busy=false;renderCircSend();
+    toast(t.failed?'أُرسل '+t.n+' وتعذّر '+t.failed+(t.err?' — '+t.err:''):'✓ أُرسل التعميم إلى '+t.n+' معلماً'+(t.skipped?' (و'+t.skipped+' بلا رقم جوال)':''),!!t.failed);
+  }).catch(function(e){
+    CS.busy=false;renderCircSend();
+    toast(/no_template/.test(e.message)?'الإرسال الجماعي للتعاميم لم يُفعَّل بعد':'تعذّر الإرسال: '+e.message,true);
+  });
 }
 function circNext(){var tid=CS.q[CS.i];CS.i++;sendCircOne(CS.id,tid,1);}
 function exportCirc(id){
@@ -2509,7 +2546,7 @@ function openModal(title,body,foot){
   $('mTitle').textContent=title;$('mBody').innerHTML=body;$('mFoot').innerHTML=foot||'';
   $('modal').classList.remove('hidden');
 }
-function closeModal(){$('modal').classList.add('hidden');SEND.open=false;}
+function closeModal(){$('modal').classList.add('hidden');SEND.open=false;if(CS.ref){CS.ref.off();CS.ref=null;}}
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
 
 // ====== START ======
