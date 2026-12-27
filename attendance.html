@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>سجل الغياب والتأخر</title>
+<title>منصة الأعمال الإدارية</title>
 <meta name="description" content="تحضير غياب وتأخر الطلاب — منصة رابط للإدارة المدرسية">
 <meta name="theme-color" content="#1a3a6b">
 <link rel="manifest" href="att-manifest.json">
@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="att-icon-192.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="سجل الغياب">
+<meta name="apple-mobile-web-app-title" content="الأعمال الإدارية">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
@@ -272,7 +272,8 @@ table.grid td.attc{background:#f3fbf6}
 <div id="scrActivate" class="center hidden">
   <div class="wcard">
     <img class="logo" src="logo.png" alt="رابط">
-    <h2>سجل الغياب والتأخر</h2>
+    <h2>منصة الأعمال الإدارية</h2>
+    <p style="margin:-4px 0 12px;font-weight:700;color:var(--gm)">لمتوسطة الإمام الدوري لتحفيظ القرآن ومتوسطة حاطب بن أبي بلتعة</p>
     <p><b>المعلم:</b> افتح رابط التحضير من رسالة الواتساب مباشرة، ولا تحتاج أي رمز.</p>
     <p style="margin-top:6px"><b>الإدارة:</b> أدخل رمز التفعيل المكوّن من 6 أرقام الموجود في رسالة الدعوة.</p>
     <input type="text" id="actCode" class="code-in" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••" onkeydown="if(event.key==='Enter')activate()">
@@ -585,7 +586,7 @@ function openInviteLink(token){
     if(inv.active===false) return blocked('تم إيقاف الوصول','تم إيقاف هذا الحساب من إدارة منصة رابط.');
     LS.set('att_session',{kind:'admin',token:token});
     if(!inv.activatedAt) DB.ref('att_invites/'+token+'/activatedAt').set(Date.now());
-    welcome('مرحباً، '+inv.name,'تمت دعوتك لاستخدام تطبيق «سجل الغياب والتأخر» لمدرسة '+(inv.schoolName||'')+'.',inv.code);
+    welcome('مرحباً، '+inv.name,'تمت دعوتك لاستخدام «منصة الأعمال الإدارية» لمدرسة '+(inv.schoolName||'')+'.',inv.code);
   }).catch(netErr);
 }
 
@@ -941,7 +942,7 @@ function ensureKey(t){
 function ensureAllKeys(list){return Promise.all(list.map(ensureKey));}
 function teacherLink(tid){var k=A.keys[tid];return appBase()+'?t='+[A.code,tid,k.key].map(encodeURIComponent).join('.');}
 function msgPermanent(t){
-  return 'السلام عليكم أ. '+t.name+'\n\nهذا رابطك الدائم لتحضير الطلاب في «سجل الغياب والتأخر» — '+A.schoolName+':\n'+teacherLink(t.id)+
+  return 'السلام عليكم أ. '+t.name+'\n\nهذا رابطك الدائم لتحضير الطلاب في «منصة الأعمال الإدارية» — '+A.schoolName+':\n'+teacherLink(t.id)+
     '\n\nافتحه في الحصة الأولى والحصة الرابعة وسيظهر لك فصلك تلقائياً.';
 }
 function msgReminder(t,cid,p){
