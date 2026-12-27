@@ -1,6 +1,6 @@
 // Service worker for the attendance app (سجل الغياب والتأخر)
 // Network-first so updates reach users immediately; cache is only a fallback when offline.
-var CACHE='att-v5';
+var CACHE='att-v6';
 var SHELL=['attendance.html','att-surveys.js','att-manifest.json','att-icon-192.png','att-icon-512.png','logo.png','logo-SCH-QX3G.png','logo-SCH-KJFH.png'];
 
 self.addEventListener('install',function(e){

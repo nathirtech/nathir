@@ -652,7 +652,7 @@ tr:hover td{background:var(--gb)}
   <div class="modal">
     <button class="modal-close" onclick="hideModal('mdlAttEdit')">✕</button>
     <h2>تعديل بيانات الدعوة</h2>
-    <p class="modal-desc">تظهر التعديلات في تطبيق سجل الغياب عند فتحه في المرة التالية.</p>
+    <p class="modal-desc">تظهر التعديلات في «منصة الأعمال الإدارية» عند فتحها في المرة التالية.</p>
     <div class="form-g"><label>الاسم</label><input type="text" id="attEdName"></div>
     <div class="form-g"><label>الصفة</label>
       <select id="attEdRole" style="width:100%;padding:8px 10px;border:1.5px solid var(--bd);border-radius:7px;font-size:13px;font-family:inherit"></select></div>
@@ -1935,7 +1935,7 @@ tr:hover td{background:var(--gb)}
     <!-- ATTENDANCE APP INVITES -->
     <div id="adminAtt" class="hidden">
       <div class="card">
-        <div class="card-header"><h3>📲 دعوة جديدة لتطبيق «سجل الغياب والتأخر»</h3></div>
+        <div class="card-header"><h3>📲 دعوة جديدة لـ«منصة الأعمال الإدارية»</h3></div>
         <div style="padding:14px">
           <p style="font-size:12px;color:var(--tl);margin-bottom:12px">أنشئ دعوة لمدير أو وكيل، وأرسل له الرابط بالواتساب. يفتح الرابط فيثبّت التطبيق على جهازه ويدخل مباشرة دون اسم مستخدم أو كلمة مرور.</p>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end">
@@ -2814,7 +2814,7 @@ function attCreateInvite(){
 }
 function attInviteMsg(k){
   var v=_attInvites[k];
-  return 'السلام عليكم '+v.name+'\n\nتمت دعوتك لاستخدام تطبيق «سجل الغياب والتأخر» من منصة رابط لمدرسة '+v.schoolName+'.\n\nافتح الرابط التالي وثبّت التطبيق على جهازك:\n'+attInviteLink(k)+'\n\nرمز التفعيل (عند الحاجة): '+v.code;
+  return 'السلام عليكم '+v.name+'\n\nتمت دعوتك لاستخدام «منصة الأعمال الإدارية» لمدرسة '+v.schoolName+'.\n\nافتح الرابط التالي وثبّت التطبيق على جهازك:\n'+attInviteLink(k)+'\n\nرمز التفعيل (عند الحاجة): '+v.code;
 }
 function attSendInvite(k){
   var v=_attInvites[k];if(!v)return;
