@@ -293,9 +293,11 @@ export default {
       const tpl = env.WA_WABA_ID ? await g(env.WA_WABA_ID + '/message_templates?name=' + encodeURIComponent(env.WA_TEMPLATE) + '&fields=name,status,category,language,rejected_reason') : null;
       const ctpl = env.WA_WABA_ID && env.WA_CIRC_TEMPLATE ? await g(env.WA_WABA_ID + '/message_templates?name=' + encodeURIComponent(env.WA_CIRC_TEMPLATE) + '&fields=name,status,category,language,rejected_reason') : null;
       const subs = env.WA_WABA_ID ? await g(env.WA_WABA_ID + '/subscribed_apps') : null;
+      const prof = await g(env.WA_PHONE_ID + '/whatsapp_business_profile?fields=profile_picture_url,about,description,vertical,websites');
       return json({
         token: phone.error ? 'invalid: ' + (phone.error.message || '') : 'ok',
         phone: phone.error ? null : { number: phone.display_phone_number, name: phone.verified_name, quality: phone.quality_rating, name_status: phone.name_status, limit: phone.messaging_limit_tier },
+        profile: prof.error ? 'error: ' + prof.error.message : (d => d ? { picture: d.profile_picture_url ? 'set' : 'EMPTY', about: d.about || '', vertical: d.vertical || '', websites: d.websites || [] } : null)((prof.data || [])[0]),
         webhook: !subs ? 'unknown' : subs.error ? 'error: ' + subs.error.message : (subs.data || []).length ? 'subscribed' : 'NOT subscribed',
         template: !tpl ? 'unknown' : tpl.error ? 'error: ' + tpl.error.message : (tpl.data || []).map(t => ({ status: t.status, category: t.category, language: t.language, rejected: t.rejected_reason })),
         circ_template: !ctpl ? 'unknown' : ctpl.error ? 'error: ' + ctpl.error.message : (ctpl.data || []).filter(t => t.name === env.WA_CIRC_TEMPLATE).map(t => ({ status: t.status, category: t.category, rejected: t.rejected_reason })),
